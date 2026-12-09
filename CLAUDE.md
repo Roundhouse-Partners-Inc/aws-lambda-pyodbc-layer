@@ -8,7 +8,7 @@ AWS Lambda Layer builder for Python pyodbc with Microsoft ODBC drivers. Builds D
 
 ## Build Commands
 
-Build locally with Docker. Versions are defined in `versions.json`.
+The build needs Docker, which is not run on the Mac (a hook refuses it), and this public repo never uses the self-hosted XPS runners: build and test through `.github/workflows/build.yml` on GitHub-hosted runners. The commands below are what that workflow runs. Versions are defined in `versions.json`.
 
 ```bash
 # AL2 (Python 3.10-3.11)
