@@ -85,8 +85,8 @@ Merge to `main`, then push a tag like `v1.3.2`. The tag run builds, tests, creat
 ## Gotchas and history
 
 - The repo started as a fork of `vickyboston20/aws-lambda-pyodbc-layer` (by Vigneshwar Thiyagarajan); the MIT license is in `LICENSE`.
-- Python 3.9 was dropped; supported Python is now 3.10 to 3.14 (see `versions.json`).
-- Legacy AWS account removed from the publish matrix; only Production is published to.
+- Python 3.9 was dropped on 2026-01-02; supported Python is now 3.10 to 3.14 (see `versions.json`).
+- The Legacy AWS account was removed from the publish matrix on 2026-03-27; only Production is published to. That change is on `main` but not yet in a release tag: the latest tag is `v1.3.1` (2026-01-12), so the next tag will be the first to publish without Legacy.
 - Only driver 18 is published to AWS; driver 17 zips exist only as build artifacts and release downloads.
 - The GitHub Release body text in `build.yml` is stale (mentions Python 3.9 and unixODBC 2.3.12); the release notes are also auto-generated.
 - Latest tag at time of writing: `v1.3.1` (2026-01-12).
