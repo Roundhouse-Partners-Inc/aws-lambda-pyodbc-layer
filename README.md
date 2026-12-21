@@ -1,121 +1,98 @@
-# AWS Lambda Layer for PyODBC with Microsoft SQL Server
+# aws-lambda-pyodbc-layer
 
-## Description
+Builds AWS Lambda layers that let Python Lambda functions talk to Microsoft SQL Server through [pyodbc](https://pypi.org/project/pyodbc). Each layer is a zip that bundles pyodbc, unixODBC (compiled from source) and the Microsoft ODBC driver, for one Python version and one driver version. Roundhouse teams use it by attaching the published layer to a Lambda function; anyone else can download the zips from a GitHub release.
 
-This repository provides a framework for building AWS Lambda layers that enable connectivity to Microsoft SQL Server databases using the [pyodbc](https://pypi.org/project/pyodbc) library. Each artifact is version-specific, tailored for a particular combination of Python, Microsoft ODBC driver and UNIXODBC versions. The GitHub Actions CI/CD pipeline automates the building, packaging and deployment of these artifacts as zip files, allowing developers to easily create and utilize layers in their AWS Lambda functions.
+**Status:** active. Built and tested on GitHub-hosted runners. Tagged releases publish layers to the Production AWS account (`us-east-1`). x86_64 only; arm64 is not supported.
 
-## Important
+## How it works
 
-Currently, this project supports only x86_64 architecture. Future updates will include support for arm64 architecture.
+Everything is a Docker build plus GitHub Actions. There is no application code besides a small test handler.
 
-## Features
+| Path | What it is |
+|---|---|
+| `versions.json` | Single source of truth for versions: Python (split into `al2` and `al2023`), Microsoft ODBC driver majors, unixODBC |
+| `Dockerfile-al2` | Builds on Amazon Linux 2 (Python 3.10 and 3.11; uses `openssl11-devel` and `yum`) |
+| `Dockerfile-al2023` | Builds on Amazon Linux 2023 (Python 3.12 and newer; uses `openssl-devel` and `dnf`) |
+| `lambda/lambda_function.py` | Test handler: connects to SQL Server and runs `SELECT @@VERSION` |
+| `test/check_mssql.sh` | Waits (30 tries, 5 s apart) until the SQL Server test container answers |
+| `test/check_lambda.sh` | Calls the handler through the Lambda Runtime Interface Emulator and fails on a non-200 or a 500 body |
+| `.github/workflows/` | `build.yml`, `check-updates.yml`, `dependabot-auto-merge.yml` (see Tests and CI) |
+| `.github/dependabot.yml` | Weekly GitHub Actions version updates |
+| `SECURITY.md` | How to report a vulnerability |
 
-- **Version-Specific Artifacts**: Lambda layers are built for specific combinations of:
-  - **Python versions**: ```3.9```, ```3.10```,```3.11```, ```3.12```, ```3.13``` (using [pyenv](https://github.com/pyenv/pyenv))
-  - **Microsoft ODBC driver versions**: ```17```, ```18```(using [Microsoft ODBC driver versions](https://learn.microsoft.com/en-us/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server))
-  - **UNIXODBC versions**: ```2.3.14``` (with support for [multiple ODBC versions](https://www.unixodbc.org/download.html))
+The Python version decides the base image, because of OpenSSL compatibility. Each Dockerfile installs build tools and pyenv, compiles unixODBC into `/opt`, installs the Microsoft driver (`msodbcsql17` or `msodbcsql18`), writes `/opt/odbcinst.ini` and `/opt/odbc.ini`, then for each Python version installs pyodbc into `/opt/python` and zips `/opt` into `/opt/artifacts/`.
 
-- **Automated CI/CD with GitHub Actions**: The build, test and release pipeline is fully automated using GitHub Actions. This setup ensures the latest Lambda layer artifacts are built, tested, and made available for download whenever a new version is pushed or a pull request is created.
+```mermaid
+flowchart LR
+  V[versions.json] --> B[build: Dockerfile-al2 + Dockerfile-al2023]
+  B --> Z[layer zips]
+  Z --> T[test: SQL Server 2022 + Lambda RIE]
+  T --> R[release: GitHub Release]
+  R --> P[publish: Lambda layer, Production account]
+```
 
-- **Effortless Lambda Integration**: Developers can easily download the pre-built zip files and directly use them in their Lambda functions without having to build or configure the pyodbc setup manually.
+Layer zip name: `pyodbc-layer-{python}-mssql{driver}-unixODBC{version}.zip`. Published Lambda layer name: `pyodbc-layer-python{version with dots as dashes}-mssql{driver}`, for example `pyodbc-layer-python3-12-mssql18`.
 
-## Usage
+## Setup
 
-### Steps to Use the PyODBC Layer in AWS Lambda
+To use a layer, download the zip you need from the GitHub Releases page (or use the published layer in the Production account), create a Lambda layer from it, and add it to your function with a matching Python runtime. The layer installs pyodbc under `python/` and the driver and unixODBC under `/opt`.
 
-1. **Download the Pre-built Zip**: The zip files for the required Python version, ODBC driver version, and UNIXODBC version can be downloaded from the GitHub release section.
-2. **Upload the Layer to AWS Lambda**:
-   - Go to the AWS Lambda console.
-   - Create a new Lambda layer and upload the downloaded zip file.
-3. **Add the Layer to Your Lambda Function**: Once the layer is uploaded, you can add it to any Lambda function where pyodbc and Microsoft SQL Server connectivity are needed.
+To build locally you need Docker (not available on every workstation; the CI workflow is the reference). Run the same commands the workflow runs:
 
-## GitHub Actions Workflow
+```bash
+# Amazon Linux 2 (Python 3.10, 3.11)
+docker build -f Dockerfile-al2 --platform linux/amd64 \
+  --build-arg PYTHON_VERSIONS="3.10,3.11" \
+  --build-arg MSODBC_VERSION=18 \
+  --build-arg UNIXODBC_VERSION=2.3.14 \
+  -t pyodbc-lambda-layer:multi-python-al2 .
 
-The GitHub Actions workflow [build.yml](.github/workflows/build.yml) builds the Docker image, testing the layer and packages the Lambda layers as zip using the following steps:
+# Amazon Linux 2023 (Python 3.12, 3.13, 3.14)
+docker build -f Dockerfile-al2023 --platform linux/amd64 \
+  --build-arg PYTHON_VERSIONS="3.12,3.13,3.14" \
+  --build-arg MSODBC_VERSION=18 \
+  --build-arg UNIXODBC_VERSION=2.3.14 \
+  -t pyodbc-lambda-layer:multi-python-al2023 .
 
-1. **Docker Build**: The Docker image is built with the specified Python, Microsoft ODBC, and UNIXODBC versions. The pyodbc library is installed for each Python version.
-2. **Artifacts Creation**: Zip files are created for each combination of Python and ODBC versions. These are stored in the ```/opt/artifacts/``` directory.
-3. **Testing**: Each Lambda layer is tested against a live SQL Server instance running in Docker. The test framework ensures that the pyodbc library and ODBC driver are functioning correctly.
-4. **Release**: Upon pushing a version tag (e.g., ```v1.0.0```), the workflow automatically creates a new GitHub release and includes the relevant zip files for easy download.
+# Copy the zips out of the images
+ID=$(docker create pyodbc-lambda-layer:multi-python-al2)
+docker cp $ID:/opt/artifacts/. . && docker rm $ID
+ID=$(docker create pyodbc-lambda-layer:multi-python-al2023)
+docker cp $ID:/opt/artifacts/. . && docker rm $ID
+```
 
-### Build Matrix
+## Config and secrets
 
-  The workflow supports building layers for multiple versions using a matrix strategy, allowing for simultaneous builds of:
+- **Versions:** edit `versions.json` (Python lists per base image, `msodbc` list, `unixodbc` string). CI reads it; do not hard-code versions elsewhere.
+- **Test database password:** `MSSQL_SA_PASSWORD`, set as an env value in `build.yml` for the throwaway SQL Server test container. It is a disposable test value, not a real credential. `check_mssql.sh` has the same value inline. The handler reads it from the environment and takes the driver version from the event (`msodbc_version`).
+- **Publishing:** no stored secrets. `build.yml` uses GitHub OIDC to assume `GitHubActionsDeployRole` in the SharedServices account (386930771048), then chains to `GitHubActionsCrossAccountRole` in Production (344349181969). Those roles are defined outside this repo.
+- Workflows use the built-in `GITHUB_TOKEN` only.
 
-- MSODBC Version: ```18```, ```17```
-- UNIXODBC Version: ```2.3.14```
+## Tests and CI
 
-### Updating Python Versions for Build
+There is no local test runner; tests run in CI.
 
-  In the [al2 build.yml](https://github.com/vickyboston20/aws-lambda-pyodbc-layer/blob/v1.1.0/.github/workflows/build.yml#L35) and [al2023 build.yml](https://github.com/vickyboston20/aws-lambda-pyodbc-layer/blob/v1.1.0/.github/workflows/build.yml#L44), Python versions can be modified under the build job by adjusting the  ```--build-arg PYTHON_VERSIONS="3.12,3.11"```.
+- `build.yml` runs on pushes to `main` and `feature/**`, pull requests, and `v*.*.*` tags. Jobs: `load-versions` (reads `versions.json`), `build` (both Dockerfiles per driver version, uploads zips), `test` (each Python x driver combination: starts SQL Server 2022, unzips the layer, runs the handler in the Lambda RIE image, checks the response), `release` (tags only: GitHub Release with all zips), `publish` (tags only: publishes layer versions to Production, driver 18 only).
+- `check-updates.yml` runs Mondays 09:00 UTC (and on demand). It looks up new Python runtimes (3.10+), Microsoft driver and unixODBC versions, and opens a PR that edits `versions.json`.
+- `dependabot-auto-merge.yml` auto-merges Dependabot PRs that are not major version bumps.
 
-## How to Build Locally
+To test a change, push a `feature/...` branch or open a PR and watch `build.yml`.
 
-To build the Lambda layers locally, you can follow these steps:
+## Deploy or release
 
-1. Clone the repository.
-2. Install Docker if you haven’t already.
-3. Run the following command to build the image and create the Lambda layer artifacts:
+Merge to `main`, then push a tag like `v1.3.2`. The tag run builds, tests, creates the GitHub Release and publishes the driver-18 layers to Production. There is no `DEPLOY.md`.
 
-    - Build Docker Image using amazonlinux 2
+## Gotchas and history
 
-    ```bash
-    docker build -f Dockerfile-al2\
-      --build-arg PYTHON_VERSIONS="3.12,3.11,3.10,3.9" \
-      --build-arg MSODBC_VERSION=18 \
-      --build-arg UNIXODBC_VERSION=2.3.14 \
-      -t pyodbc-lambda-layer:multi-python-al2 .
-    ```
+- The repo started as a fork of `vickyboston20/aws-lambda-pyodbc-layer` (by Vigneshwar Thiyagarajan); the MIT license is in `LICENSE`.
+- Python 3.9 was dropped on 2026-01-02; supported Python is now 3.10 to 3.14 (see `versions.json`).
+- The Legacy AWS account was removed from the publish matrix on 2026-03-27; only Production is published to. That change is on `main` but not yet in a release tag: the latest tag is `v1.3.1` (2026-01-12), so the next tag will be the first to publish without Legacy.
+- Only driver 18 is published to AWS; driver 17 zips exist only as build artifacts and release downloads.
+- The GitHub Release body text in `build.yml` is stale (mentions Python 3.9 and unixODBC 2.3.12); the release notes are also auto-generated.
+- Latest tag at time of writing: `v1.3.1` (2026-01-12).
 
-    - Build Docker Image using amazonlinux 2023
+## Where to read more
 
-    ```bash
-    docker build -f Dockerfile-al2023\
-      --build-arg PYTHON_VERSIONS="3.13" \
-      --build-arg MSODBC_VERSION=18 \
-      --build-arg UNIXODBC_VERSION=2.3.14 \
-      -t pyodbc-lambda-layer:multi-python-al2023 .
-    ```
-
-4. Extract the zip files from the Docker container:
-
-    ```bash
-    CONTAINER_AL2_ID=$(docker create pyodbc-lambda-layer:multi-python-al2)
-    CONTAINER_AL2023_ID=$(docker create pyodbc-lambda-layer:multi-python-al2023)
-    docker cp $CONTAINER_AL2_ID:/opt/artifacts/. .
-    docker cp $CONTAINER_AL2023_ID:/opt/artifacts/. .
-    docker rm $CONTAINER_AL2_ID
-    docker rm $CONTAINER_AL2023_ID
-    ```
-
-5. The zip files will be available in the current directory for you to use.
-
-## How to Test
-
-If you want to test the Lambda layers, simply push your code to the relevant branch `feature\{branchname}` in the repository. The CI pipeline will automatically handle building and testing the Lambda layers based on the configuration in the build.yml file.
-
-## Roadmap
-
-- **Current Support**: The layers support the x86_64 architecture for Python ```3.9```, ```3.10```, ```3.11```, ```3.12```, ```3.13``` with Microsoft ODBC Driver versions ```17``` and ```18```, and UNIXODBC ```2.3.14```.
-- **Future Updates**:
-  - **ARM64 Support**: In future releases, support for the arm64 architecture will be added, allowing for broader compatibility across different AWS Lambda runtime environments.
-
-## Acknowledgments
-
-- **PyODBC**: This project uses the ```pyodbc``` library, which is maintained by the open-source community. More information can be found in the [pyodbc GitHub repository](https://github.com/mkleehammer/pyodbc).
-
-- **Microsoft ODBC Driver for SQL Server**: The Microsoft ODBC Driver is developed and maintained by Microsoft. Refer to the [Microsoft documentation](https://learn.microsoft.com/en-us/sql/connect/python/pyodbc/python-sql-driver-pyodbc) for more information.
-
-- **unixODBC**: unixODBC is used to facilitate ODBC connections on Unix systems. See the [official unixODBC documentation](https://www.unixodbc.org/download.html) for more details.
-
-## License
-
-This project is licensed under the [MIT](https://github.com/vickyboston20/aws-lambda-pyodbc-layer/blob/v1.1.0/.github/workflows/LICENSE). Feel free to use, modify, and distribute this project under the terms of the license.
-
-## Contributions
-
-Contributions are welcome! If you have suggestions for improvements or encounter issues, feel free to open an issue or submit a pull request.
-
-## Credits
-
-This project was developed by [Vigneshwar Thiyagarajan](https://www.linkedin.com/in/vigneshwar-thiyagarajan-87220a124/). Special thanks to the open-source community for their contributions and support.
+- `CLAUDE.md`: condensed build and architecture notes for coding assistants.
+- `SECURITY.md`: reporting vulnerabilities.
+- [pyodbc](https://github.com/mkleehammer/pyodbc), [Microsoft ODBC driver docs](https://learn.microsoft.com/en-us/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server), [unixODBC](https://www.unixodbc.org/download.html).
